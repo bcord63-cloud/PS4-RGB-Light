@@ -1,0 +1,66 @@
+name: Plugin RGB (PRX)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  prx:
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    env:
+      OO_VERSION: v0.5.4
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+    steps:
+      - name: Dependencias
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl tar unzip build-essential clang-12 lld-12 libssl1.1 libicu66
+          echo /usr/lib/llvm-12/bin >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+
+      - name: Extrair o zip do plugin
+        run: |
+          ZIP=$(find . -maxdepth 1 -iname 'pluginrgb*.zip' | sort | tail -n 1)
+          test -n "$ZIP" || { echo "ERRO: envie o PluginRGB zip para a raiz do repositorio"; exit 1; }
+          echo "Usando $ZIP"
+          unzip -q -o "$ZIP" -d src
+          test -f src/PluginRGB/Makefile
+
+      - name: Baixar o OpenOrbis PS4 Toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          API=https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$API/tags/$OO_VERSION" -o /tmp/release.json
+          grep -o '"browser_download_url": *"[^"]*"' /tmp/release.json | cut -d '"' -f 4 > /tmp/assets.txt
+          echo "Arquivos do release:"
+          cat /tmp/assets.txt
+          URL=
+          for P in 'llvm-12\.tar\.gz$' 'llvm-18\.tar\.gz$' "/$OO_VERSION\.tar\.gz$" 'toolchain[^/]*\.tar\.gz$'; do
+            if [ -z "$URL" ]; then URL=$(grep -iE "$P" /tmp/assets.txt | head -n 1); fi
+          done
+          test -n "$URL" || { echo "ERRO: nenhum pacote do toolchain reconhecido na lista acima"; exit 1; }
+          echo "Baixando $URL"
+          curl -fL -o /tmp/oo.tar.gz "$URL"
+          mkdir -p /opt/oo
+          tar -xzf /tmp/oo.tar.gz -C /opt/oo
+          LINK=$(find /opt/oo -name link.x -type f | head -n 1)
+          test -n "$LINK" || { echo "ERRO: link.x nao encontrado no pacote"; exit 1; }
+          ROOT=$(dirname "$LINK")
+          chmod +x "$ROOT"/bin/linux/*
+          echo "OO_PS4_TOOLCHAIN=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Testes de logica
+        run: make -C src/PluginRGB test
+
+      - name: Compilar o plugin
+        run: make -C src/PluginRGB
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PluginRGB
+          path: src/PluginRGB/dsrgb.prx
+          if-no-files-found: error
